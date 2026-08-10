@@ -2,17 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { jsPDF } from "jspdf";
 import {
-  BadgeCheck,
   Download,
+  Eraser,
   FileDown,
-  Grid2X2,
-  ImagePlus,
-  Info,
   Minus,
-  Palette,
   Plus,
   RotateCcw,
-  Sparkles,
   Tags,
   Upload,
   WandSparkles,
@@ -83,10 +78,8 @@ function distance(a: number[], b: number[]) {
 
 function nearestPalette(r: number, g: number, b: number, colors: Bead[]) {
   return colors.reduce((best, color) => {
-    const hex = color.hex.slice(1);
-    const value = [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-    const bestHex = best.hex.slice(1);
-    const bestValue = [parseInt(bestHex.slice(0, 2), 16), parseInt(bestHex.slice(2, 4), 16), parseInt(bestHex.slice(4, 6), 16)];
+    const value = hexToRgb(color.hex);
+    const bestValue = hexToRgb(best.hex);
     return distance([r, g, b], value) < distance([r, g, b], bestValue) ? color : best;
   }, colors[0]);
 }
@@ -107,6 +100,9 @@ function App() {
   const [showNumbers, setShowNumbers] = useState(false);
   const [sourceImage, setSourceImage] = useState<HTMLImageElement | null>(null);
   const [backgroundRemoved, setBackgroundRemoved] = useState(false);
+  const [zoom, setZoom] = useState(100);
+  const [eraser, setEraser] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const palette = palettes[brand];
@@ -119,21 +115,36 @@ function App() {
     return [...result.entries()].sort((a, b) => b[1] - a[1]);
   }, [pixels]);
   const total = pixels.flat().filter((p) => p !== null).length;
+  const currentColor = eraser ? null : selected;
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 2500);
+    const timer = window.setTimeout(() => setNotice(""), 2200);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
   useEffect(() => {
-    if (sourceImage) generatePattern(sourceImage, backgroundRemoved);
-  // Regenerate only after choosing a different physical color palette.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brand]);
+    if (!sourceImage) return;
+    generatePattern(sourceImage, backgroundRemoved);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brand, size, colorLimit]);
 
-  const changePixel = (row: number, column: number) => {
-    setPixels((previous) => previous.map((line, r) => line.map((value, c) => (r === row && c === column ? selected : value))));
+  useEffect(() => {
+    const stop = () => setDragging(false);
+    window.addEventListener("mouseup", stop);
+    window.addEventListener("touchend", stop);
+    return () => {
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("touchend", stop);
+    };
+  }, []);
+
+  const paintCell = (row: number, column: number) => {
+    setPixels((previous) =>
+      previous.map((line, r) =>
+        line.map((value, c) => (r === row && c === column ? currentColor : value)),
+      ),
+    );
   };
 
   const reset = () => {
@@ -141,31 +152,44 @@ function App() {
     setImageName("");
     setSourceImage(null);
     setBackgroundRemoved(false);
+    setSize(24);
+    setZoom(100);
+    setEraser(false);
     setNotice("已恢复示例图案");
   };
 
   const generatePattern = (image: HTMLImageElement, removeBackground = false) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return;
-      ctx.drawImage(image, 0, 0, size, size);
-      const raw = ctx.getImageData(0, 0, size, size).data;
-      const corners = [
-        0, (size - 1) * 4, (size - 1) * size * 4, ((size * size) - 1) * 4,
-      ].map((at) => [raw[at], raw[at + 1], raw[at + 2]]);
-      const background = corners[0].map((_, channel) => Math.round(corners.reduce((sum, color) => sum + color[channel], 0) / corners.length));
-      const generated = Array.from({ length: size }, (_, row) =>
-        Array.from({ length: size }, (_, column) => {
-          const at = (row * size + column) * 4;
-          if (raw[at + 3] < 80 || (removeBackground && distance([raw[at], raw[at + 1], raw[at + 2]], background) < 85)) return null;
-          const bead = nearestPalette(raw[at], raw[at + 1], raw[at + 2], activePalette);
-          return palette.findIndex((item) => item.id === bead.id);
-        }),
-      );
-      setPixels(generated);
-      setBackgroundRemoved(removeBackground);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(image, 0, 0, size, size);
+    const raw = ctx.getImageData(0, 0, size, size).data;
+    const corners = [0, (size - 1) * 4, (size - 1) * size * 4, size * size * 4 - 4].map((at) => [
+      raw[at],
+      raw[at + 1],
+      raw[at + 2],
+    ]);
+    const background = corners[0].map((_, channel) =>
+      Math.round(corners.reduce((sum, color) => sum + color[channel], 0) / corners.length),
+    );
+    const limited = palette.slice(0, colorLimit);
+    const generated = Array.from({ length: size }, (_, row) =>
+      Array.from({ length: size }, (_, column) => {
+        const at = (row * size + column) * 4;
+        if (
+          raw[at + 3] < 80 ||
+          (removeBackground && distance([raw[at], raw[at + 1], raw[at + 2]], background) < 85)
+        ) {
+          return null;
+        }
+        const bead = nearestPalette(raw[at], raw[at + 1], raw[at + 2], limited);
+        return palette.findIndex((item) => item.id === bead.id);
+      }),
+    );
+    setPixels(generated);
+    setBackgroundRemoved(removeBackground);
   };
 
   const handleUpload = (file?: File) => {
@@ -176,10 +200,10 @@ function App() {
     }
     const image = new Image();
     image.onload = () => {
-      generatePattern(image);
+      generatePattern(image, false);
       setImageName(file.name);
       setSourceImage(image);
-      setNotice("图案生成完成，可以继续调整");
+      setNotice("图案已生成，可直接拖动填色");
     };
     image.src = URL.createObjectURL(file);
   };
@@ -199,21 +223,23 @@ function App() {
     canvas.height = pixels.length * cellSize;
     const ctx = canvas.getContext("2d");
     if (!ctx) return canvas;
-    pixels.forEach((row, y) => row.forEach((colorIndex, x) => {
-      if (colorIndex === null) return;
-      ctx.fillStyle = palette[colorIndex]?.hex ?? "#F4F1E8";
-      ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-      ctx.strokeStyle = "rgba(255,255,255,.45)";
-      ctx.strokeRect(x * cellSize, y * cellSize, cellSize, cellSize);
-      if (numbers && cellSize >= 18) {
-        const [r, g, b] = hexToRgb(palette[colorIndex].hex);
-        ctx.fillStyle = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#393532" : "#ffffff";
-        ctx.font = `600 ${Math.max(8, cellSize * .38)}px Arial`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(colorIndex + 1), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
-      }
-    }));
+    pixels.forEach((row, y) =>
+      row.forEach((colorIndex, x) => {
+        if (colorIndex === null) return;
+        ctx.fillStyle = palette[colorIndex]?.hex ?? "#F4F1E8";
+        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        ctx.strokeStyle = "rgba(255,255,255,.45)";
+        ctx.strokeRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        if (numbers && cellSize >= 18) {
+          const [r, g, b] = hexToRgb(palette[colorIndex].hex);
+          ctx.fillStyle = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#393532" : "#ffffff";
+          ctx.font = `600 ${Math.max(8, cellSize * 0.38)}px Arial`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(colorIndex + 1), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
+        }
+      }),
+    );
     return canvas;
   };
 
@@ -242,9 +268,15 @@ function App() {
         const section = document.createElement("canvas");
         section.width = width * 24;
         section.height = height * 24;
-        section.getContext("2d")?.drawImage(fullCanvas, startX * 24, startY * 24, width * 24, height * 24, 0, 0, width * 24, height * 24);
+        section
+          .getContext("2d")
+          ?.drawImage(fullCanvas, startX * 24, startY * 24, width * 24, height * 24, 0, 0, width * 24, height * 24);
         pdf.setFontSize(16);
-        pdf.text(`${imageName || "拼豆图案"} · 图纸 ${pageY * pageCountX + pageX + 1}/${pageCountX * pageCountY}`, 14, 15);
+        pdf.text(
+          `${imageName || "拼豆图案"} · 图纸 ${pageY * pageCountX + pageX + 1}/${pageCountX * pageCountY}`,
+          14,
+          15,
+        );
         pdf.setFontSize(9);
         pdf.text(`区域：行 ${startY + 1}–${startY + height}，列 ${startX + 1}–${startX + width} · ${brand} 色卡`, 14, 21);
         pdf.addImage(section.toDataURL("image/png"), "PNG", 14, 27, Math.min(155, width * 6), Math.min(155, height * 6));
@@ -265,50 +297,220 @@ function App() {
   };
 
   return (
-    <main>
-      <header>
-        <a className="brand" href="#"><span className="brand-mark">豆</span><span>豆绘 <i>Perler Studio</i></span></a>
-        <nav><a className="active">图案生成</a><a>我的作品</a><a>灵感图库</a></nav>
-        <div className="header-actions"><button className="help"><Info size={17} /> 使用指南</button><button className="avatar">林</button></div>
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">豆</span>
+          <div>
+            <strong>豆绘</strong>
+            <small>上传照片 → 调色 → 下载图纸</small>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <button className="ghost" onClick={reset}>
+            <RotateCcw size={15} /> 重置
+          </button>
+          <button className="primary" onClick={() => fileRef.current?.click()}>
+            <Upload size={15} /> {imageName ? "换图" : "上传照片"}
+          </button>
+          <button className="secondary" onClick={exportPattern}>
+            <Download size={15} /> PNG
+          </button>
+          <button className="secondary" onClick={exportPdf}>
+            <FileDown size={15} /> PDF
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(event) => handleUpload(event.target.files?.[0])}
+          />
+        </div>
       </header>
 
-      <section className="hero">
-        <div><p className="eyebrow"><Sparkles size={15} /> MAKE IT YOURS</p><h1>把喜欢的瞬间，<em>拼</em>成一幅作品</h1><p>上传一张照片，几秒钟就能获得专属拼豆图案与材料清单。</p></div>
-        <div className="hero-pebbles"><span>✦</span><span>●</span><span>✦</span></div>
+      <section className="toolbar">
+        <div className="tool-group">
+          <span>网格</span>
+          {[16, 24, 32, 48].map((value) => (
+            <button
+              key={value}
+              className={size === value ? "chip active" : "chip"}
+              onClick={() => setSize(value)}
+            >
+              {value}
+            </button>
+          ))}
+        </div>
+
+        <div className="tool-group">
+          <span>色卡</span>
+          {(Object.keys(palettes) as Brand[]).map((item) => (
+            <button
+              key={item}
+              className={brand === item ? "chip active" : "chip"}
+              onClick={() => {
+                setBrand(item);
+                setSelected(0);
+                if (!sourceImage) setNotice(`已切换到 ${item} 色卡`);
+              }}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+
+        <label className="tool-group slider">
+          <span>颜色 {colorLimit}</span>
+          <input
+            type="range"
+            min={4}
+            max={12}
+            value={colorLimit}
+            onChange={(event) => setColorLimit(Number(event.target.value))}
+          />
+        </label>
+
+        <div className="tool-group">
+          <button
+            className={backgroundRemoved ? "chip active" : "chip"}
+            onClick={removeBackground}
+            title="适合主体与背景色差明显的照片"
+          >
+            <WandSparkles size={14} /> {backgroundRemoved ? "恢复背景" : "去背景"}
+          </button>
+          <button className={showNumbers ? "chip active" : "chip"} onClick={() => setShowNumbers(!showNumbers)}>
+            <Tags size={14} /> {showNumbers ? "隐藏编号" : "显示编号"}
+          </button>
+          <button
+            className={eraser ? "chip active" : "chip"}
+            onClick={() => setEraser(!eraser)}
+          >
+            <Eraser size={14} /> 橡皮
+          </button>
+        </div>
       </section>
 
-      <section className="studio">
-        <aside className="control-panel">
-          <div className="panel-title"><span>图案设置</span><button onClick={reset}><RotateCcw size={15} /> 重置</button></div>
-          <label className="upload-zone" onClick={() => fileRef.current?.click()}>
-            <input ref={fileRef} type="file" accept="image/*" onChange={(event) => handleUpload(event.target.files?.[0])} />
-            <span className="upload-icon"><Upload size={22} /></span><b>{imageName || "上传一张照片"}</b><small>JPG、PNG 或 WEBP，最大 10 MB</small>
-          </label>
-          <div className="field"><label>成品尺寸</label><div className="chip-group">{[16, 24, 32, 48].map((value) => <button className={size === value ? "selected" : ""} onClick={() => setSize(value)} key={value}>{value} × {value}</button>)}</div></div>
-          <div className="field"><div className="field-label"><label>颜色数量</label><b>{colorLimit} 色</b></div><input type="range" min="4" max="12" value={colorLimit} onChange={(event) => setColorLimit(Number(event.target.value))} /><div className="range-labels"><span>极简</span><span>丰富</span></div></div>
-          <div className="field"><label>拼豆品牌色卡</label><select className="brand-select" value={brand} onChange={(event) => { setBrand(event.target.value as Brand); setSelected(0); if (!sourceImage) setNotice("已切换为新色卡"); }}>{Object.keys(palettes).map((item) => <option key={item}>{item}</option>)}</select></div>
-          <div className="field"><label>图案风格</label><div className="style-card"><span className="style-icon"><WandSparkles size={19} /></span><span><b>自然还原</b><small>保留照片的光影与细节</small></span><span className="check">✓</span></div></div>
-          <button className={backgroundRemoved ? "remove-bg active-remove" : "remove-bg"} onClick={removeBackground}><WandSparkles size={16} /> {backgroundRemoved ? "恢复原始背景" : "一键去背景"}</button>
-          <button className="generate" onClick={() => fileRef.current?.click()}><ImagePlus size={18} /> {imageName ? "重新选择照片" : "开始生成图案"}</button>
-        </aside>
+      <main className="workspace">
+        <section className="canvas-panel">
+          <div className="canvas-meta">
+            <div>
+              <p>{imageName || "示例图案"}</p>
+              <small>
+                {pixels.length}×{pixels[0].length} · {total.toLocaleString()} 颗 · 约{" "}
+                {Math.round(pixels[0].length * 0.5)}×{Math.round(pixels.length * 0.5)} cm
+              </small>
+            </div>
+            <div className="zoom">
+              <button onClick={() => setZoom((value) => Math.max(60, value - 10))} aria-label="缩小">
+                <Minus size={14} />
+              </button>
+              <span>{zoom}%</span>
+              <button onClick={() => setZoom((value) => Math.min(180, value + 10))} aria-label="放大">
+                <Plus size={14} />
+              </button>
+            </div>
+          </div>
 
-        <section className="workspace">
-          <div className="workspace-head"><div><p>正在编辑</p><h2>{imageName || "山野小屋 · 示例图案"}</h2></div><div className="zoom"><button><Minus size={15} /></button><span>100%</span><button><Plus size={15} /></button></div></div>
-          <div className="canvas-wrap"><div className="grid-canvas" style={{ gridTemplateColumns: `repeat(${pixels[0].length}, 1fr)` }}>{pixels.map((row, r) => row.map((color, c) => <button aria-label={`第 ${r + 1} 行，第 ${c + 1} 列`} onClick={() => changePixel(r, c)} className={color === selected ? "pixel chosen" : "pixel"} style={{ background: color === null ? "transparent" : palette[color]?.hex }} key={`${r}-${c}`}>{showNumbers && color !== null && <span>{color + 1}</span>}</button>))}</div></div>
-          <div className="canvas-note"><Grid2X2 size={15} /> 点击网格可替换单颗拼豆颜色 <span>·</span> {pixels.length} × {pixels[0].length} 网格 <button className={showNumbers ? "number-toggle active-numbers" : "number-toggle"} onClick={() => setShowNumbers(!showNumbers)}><Tags size={13} /> {showNumbers ? "隐藏编号" : "显示编号"}</button></div>
+          <div className="canvas-stage">
+            <div
+              className="grid-canvas"
+              style={{
+                gridTemplateColumns: `repeat(${pixels[0].length}, 1fr)`,
+                width: `min(72vh, ${4.2 * zoom}px)`,
+              }}
+              onMouseLeave={() => setDragging(false)}
+            >
+              {pixels.map((row, r) =>
+                row.map((color, c) => (
+                  <button
+                    key={`${r}-${c}`}
+                    aria-label={`第 ${r + 1} 行，第 ${c + 1} 列`}
+                    className={color === selected && !eraser ? "pixel chosen" : "pixel"}
+                    style={{ background: color === null ? "transparent" : palette[color]?.hex }}
+                    onMouseDown={() => {
+                      setDragging(true);
+                      paintCell(r, c);
+                    }}
+                    onMouseEnter={() => {
+                      if (dragging) paintCell(r, c);
+                    }}
+                    onTouchStart={(event) => {
+                      event.preventDefault();
+                      setDragging(true);
+                      paintCell(r, c);
+                    }}
+                    onTouchMove={(event) => {
+                      const touch = event.touches[0];
+                      const target = document.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement | null;
+                      const cell = target?.closest("[data-cell]") as HTMLElement | null;
+                      if (!cell) return;
+                      paintCell(Number(cell.dataset.row), Number(cell.dataset.col));
+                    }}
+                    data-cell
+                    data-row={r}
+                    data-col={c}
+                  >
+                    {showNumbers && color !== null ? color + 1 : null}
+                  </button>
+                )),
+              )}
+            </div>
+          </div>
+          <p className="hint">按住并拖动即可连续填色；选中颜色后点格子修改，橡皮可清空单格。</p>
         </section>
 
         <aside className="palette-panel">
-          <div className="palette-title"><span><Palette size={18} /> 拼豆色盘</span><small>{brand} · 点击选择颜色</small></div>
-          <div className="swatches">{activePalette.map((color, index) => <button key={color.id} className={selected === index ? "swatch selected-swatch" : "swatch"} onClick={() => setSelected(index)}><i style={{ background: color.hex }} /><span><b className="color-number">{index + 1}</b>{color.name}<small>{color.id}</small></span><b>{counts.find(([i]) => i === index)?.[1] ?? 0}</b></button>)}</div>
-          <div className="summary"><div><span>预计用量</span><b>{total.toLocaleString()} <small>颗</small></b></div><div><span>成品尺寸</span><b>约 {Math.round(pixels[0].length * 0.5)} × {Math.round(pixels.length * 0.5)} <small>cm</small></b></div></div>
-          <button className="download" onClick={exportPattern}><Download size={18} /> 下载图纸 PNG</button>
-          <button className="pdf-download" onClick={exportPdf}><FileDown size={18} /> 下载可打印 PDF</button>
-          <p className="tip"><BadgeCheck size={15} /> PDF 含颜色编号、色号、用量与自动分页。去背景适用于背景与主体颜色差异明显的照片。</p>
+          <div className="palette-head">
+            <div>
+              <strong>当前色盘</strong>
+              <small>
+                {brand} · {eraser ? "橡皮模式" : activePalette[selected]?.name}
+              </small>
+            </div>
+            {!eraser && (
+              <div className="current-swatch" style={{ background: activePalette[selected]?.hex }} />
+            )}
+          </div>
+
+          <div className="swatches">
+            {activePalette.map((color, index) => (
+              <button
+                key={color.id}
+                className={selected === index && !eraser ? "swatch selected" : "swatch"}
+                onClick={() => {
+                  setSelected(index);
+                  setEraser(false);
+                }}
+              >
+                <i style={{ background: color.hex }} />
+                <span>
+                  <b>
+                    {index + 1}. {color.name}
+                  </b>
+                  <small>{color.id}</small>
+                </span>
+                <em>{counts.find(([i]) => i === index)?.[1] ?? 0}</em>
+              </button>
+            ))}
+          </div>
+
+          <div className="summary">
+            <div>
+              <span>预计用量</span>
+              <b>{total.toLocaleString()}</b>
+            </div>
+            <div>
+              <span>颜色数</span>
+              <b>{counts.length}</b>
+            </div>
+          </div>
         </aside>
-      </section>
-      {notice && <div className="toast">✓ {notice}</div>}
-    </main>
+      </main>
+
+      {notice && <div className="toast">{notice}</div>}
+    </div>
   );
 }
 
