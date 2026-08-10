@@ -141,7 +141,9 @@ function App() {
   const fileRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<{ mode: "paint" | "pan"; lastX: number; lastY: number } | null>(null);
+  const boardWrapRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ mode: "paint" | "pan"; lastX: number; lastY: number; pointerId: number } | null>(null);
+  const offsetRef = useRef({ x: 0, y: 0 });
   const selectedRef = useRef(selected);
   const toolRef = useRef(tool);
   const spaceRef = useRef(false);
@@ -246,7 +248,7 @@ function App() {
   const applySize = (nextSize: number) => {
     if (nextSize === size) return;
     setSize(nextSize);
-    setOffset({ x: 0, y: 0 });
+    applyOffset({ x: 0, y: 0 });
     setZoom(100);
     if (sourceImage) {
       generatePattern(sourceImage, nextSize, backgroundRemoved);
@@ -321,52 +323,62 @@ function App() {
     });
   };
 
-  const beginPan = (clientX: number, clientY: number) => {
-    dragRef.current = { mode: "pan", lastX: clientX, lastY: clientY };
+  const applyOffset = (next: { x: number; y: number }) => {
+    offsetRef.current = next;
+    setOffset(next);
+    const wrap = boardWrapRef.current;
+    if (wrap) wrap.style.transform = `translate(${next.x}px, ${next.y}px)`;
+  };
+
+  const beginPan = (clientX: number, clientY: number, pointerId: number, target: HTMLElement) => {
+    target.setPointerCapture(pointerId);
+    dragRef.current = { mode: "pan", lastX: clientX, lastY: clientY, pointerId };
   };
 
   const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    beginPan(event.clientX, event.clientY);
+    beginPan(event.clientX, event.clientY, event.pointerId, event.currentTarget);
   };
 
   const onCanvasPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    canvas.setPointerCapture(event.pointerId);
-    const shouldPan = panActive || event.button === 1 || event.shiftKey;
+    const shouldPan = panActive || event.button === 1 || event.button === 2 || event.altKey || event.shiftKey || spaceRef.current;
     if (shouldPan) {
-      beginPan(event.clientX, event.clientY);
+      event.preventDefault();
+      beginPan(event.clientX, event.clientY, event.pointerId, canvas);
       return;
     }
+    canvas.setPointerCapture(event.pointerId);
     const cell = pointToCell(event.clientX, event.clientY);
     if (!cell) return;
     if (tool === "fill") {
       setPixels((previous) => floodFill(previous, cell.row, cell.column, selected));
       return;
     }
-    dragRef.current = { mode: "paint", lastX: event.clientX, lastY: event.clientY };
+    dragRef.current = { mode: "paint", lastX: event.clientX, lastY: event.clientY, pointerId: event.pointerId };
     paintAt(cell.row, cell.column);
   };
 
   const onPointerMove = (event: React.PointerEvent) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     if (drag.mode === "pan") {
       const dx = event.clientX - drag.lastX;
       const dy = event.clientY - drag.lastY;
       drag.lastX = event.clientX;
       drag.lastY = event.clientY;
-      setOffset((previous) => ({ x: previous.x + dx, y: previous.y + dy }));
+      applyOffset({ x: offsetRef.current.x + dx, y: offsetRef.current.y + dy });
       return;
     }
     const cell = pointToCell(event.clientX, event.clientY);
     if (cell) paintAt(cell.row, cell.column);
   };
 
-  const onPointerUp = () => {
-    dragRef.current = null;
+  const onPointerUp = (event: React.PointerEvent) => {
+    if (dragRef.current && dragRef.current.pointerId === event.pointerId) {
+      dragRef.current = null;
+    }
   };
 
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -385,7 +397,7 @@ function App() {
     setBackgroundRemoved(false);
     setZoom(100);
     setTool("paint");
-    setOffset({ x: 0, y: 0 });
+    applyOffset({ x: 0, y: 0 });
     setNotice("已恢复示例图案");
   };
 
@@ -400,9 +412,9 @@ function App() {
       generatePattern(image, size, false);
       setImageName(file.name);
       setSourceImage(image);
-      setOffset({ x: 0, y: 0 });
+      applyOffset({ x: 0, y: 0 });
       setTool("paint");
-      setNotice("图案已生成：底部选色，画布拖动填色，空白处可平移");
+      setNotice("图案已生成：底部选色填色；点「平移」或按住 Alt 拖动画布");
     };
     image.src = URL.createObjectURL(file);
   };
@@ -622,19 +634,25 @@ function App() {
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
           >
-            <canvas
-              ref={canvasRef}
-              className={`board ${panActive ? "pan-cursor" : "paint-cursor"}`}
+            <div
+              ref={boardWrapRef}
+              className="board-wrap"
               style={{ width: boardSize, height: boardSize, transform: `translate(${offset.x}px, ${offset.y}px)` }}
-              onPointerDown={onCanvasPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp}
-              onContextMenu={(event) => event.preventDefault()}
-            />
+            >
+              <canvas
+                ref={canvasRef}
+                className={`board ${panActive ? "pan-cursor" : "paint-cursor"}`}
+                style={{ width: boardSize, height: boardSize }}
+                onPointerDown={onCanvasPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+                onContextMenu={(event) => event.preventDefault()}
+              />
+            </div>
           </div>
           <p className="hint">
-            切换网格会立刻重绘并铺满画布；滚轮缩放；空白处拖动或按住空格/「平移」可移动画布；底部色盘选色后拖动填色。
+            切换网格会立刻重绘并铺满画布；滚轮缩放。点「平移」、按住 Alt/Shift，或右键拖动可移动画布；底部色盘选色后拖动填色。
           </p>
         </section>
 

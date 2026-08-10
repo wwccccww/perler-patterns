@@ -237,14 +237,23 @@ button { cursor: pointer; border: 0; background: none; }
   cursor: grabbing;
 }
 
-.board {
+.board-wrap {
+  position: relative;
+  will-change: transform;
   border: 6px solid white;
   border-radius: 10px;
   box-shadow: 0 14px 34px rgba(24, 39, 56, 0.2);
-  touch-action: none;
   background: #f7fafc;
-  max-width: none;
+}
+
+.board {
   display: block;
+  touch-action: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  max-width: none;
+  background: transparent;
 }
 
 .paint-cursor { cursor: crosshair; }
