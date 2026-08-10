@@ -223,10 +223,18 @@ button { cursor: pointer; border: 0; background: none; }
   position: relative;
   display: grid;
   place-items: center;
+  min-height: 520px;
   background:
     linear-gradient(45deg, #c5d0db 25%, transparent 25%) 0 0 / 20px 20px,
     linear-gradient(-45deg, #c5d0db 25%, transparent 25%) 0 0 / 20px 20px,
     var(--stage);
+  cursor: grab;
+  touch-action: none;
+}
+
+.canvas-stage.panning,
+.canvas-stage.panning .board {
+  cursor: grabbing;
 }
 
 .board {
@@ -236,6 +244,7 @@ button { cursor: pointer; border: 0; background: none; }
   touch-action: none;
   background: #f7fafc;
   max-width: none;
+  display: block;
 }
 
 .paint-cursor { cursor: crosshair; }
@@ -345,20 +354,24 @@ button { cursor: pointer; border: 0; background: none; }
 }
 
 .color-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
   margin: 12px 14px 14px;
-  padding: 12px;
+  padding: 12px 14px 14px;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: var(--shadow);
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 -8px 28px rgba(24, 39, 56, 0.08);
   display: grid;
   gap: 10px;
 }
 
 .color-bar-label {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .color-bar-label strong { font-size: 13px; }
@@ -367,9 +380,29 @@ button { cursor: pointer; border: 0; background: none; }
   font-size: 12px;
 }
 
+.selected-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #eef6f5;
+  border: 1px solid #c6e4df;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.selected-pill i {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
 .color-bar-swatches {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
   gap: 8px;
 }
 
@@ -377,16 +410,16 @@ button { cursor: pointer; border: 0; background: none; }
   display: grid;
   justify-items: center;
   gap: 4px;
-  padding: 8px 6px;
+  padding: 10px 6px;
   border-radius: 12px;
   border: 1px solid var(--line);
   background: #f8fafc;
 }
 
 .bar-swatch i {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
   border: 1px solid rgba(0, 0, 0, 0.08);
 }
 

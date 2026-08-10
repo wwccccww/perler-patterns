@@ -132,21 +132,25 @@ function App() {
   const [showNumbers, setShowNumbers] = useState(false);
   const [sourceImage, setSourceImage] = useState<HTMLImageElement | null>(null);
   const [backgroundRemoved, setBackgroundRemoved] = useState(false);
-  const [zoom, setZoom] = useState(140);
+  const [zoom, setZoom] = useState(100);
   const [tool, setTool] = useState<Tool>("paint");
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [fitCell, setFitCell] = useState(28);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+
   const fileRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ mode: "paint" | "pan"; lastX: number; lastY: number } | null>(null);
-  const pixelsRef = useRef(pixels);
   const selectedRef = useRef(selected);
   const toolRef = useRef(tool);
+  const spaceRef = useRef(false);
 
   const palette = palettes[brand];
   const activePalette = palette.slice(0, colorLimit);
-  const cellPx = Math.max(14, Math.round((12 * zoom) / 100));
+  const cellPx = Math.max(10, Math.round(fitCell * (zoom / 100)));
   const boardSize = size * cellPx;
+  const panActive = tool === "pan" || spaceHeld;
 
   const counts = useMemo(() => {
     const result = new Map<number, number>();
@@ -158,20 +162,52 @@ function App() {
   const total = pixels.flat().filter((p) => p !== null).length;
 
   useEffect(() => {
-    pixelsRef.current = pixels;
-  }, [pixels]);
-  useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
   useEffect(() => {
     toolRef.current = tool;
   }, [tool]);
+  useEffect(() => {
+    spaceRef.current = spaceHeld;
+  }, [spaceHeld]);
 
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 2200);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const updateFit = () => {
+      const rect = stage.getBoundingClientRect();
+      const available = Math.max(220, Math.min(rect.width, rect.height) - 28);
+      setFitCell(Math.max(16, Math.floor(available / size)));
+    };
+    updateFit();
+    const observer = new ResizeObserver(updateFit);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [size]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code === "Space" && !event.repeat) {
+        event.preventDefault();
+        setSpaceHeld(true);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === "Space") setSpaceHeld(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, []);
 
   const generatePattern = (image: HTMLImageElement, nextSize: number, removeBackground = false) => {
     const canvas = document.createElement("canvas");
@@ -208,15 +244,16 @@ function App() {
   };
 
   const applySize = (nextSize: number) => {
+    if (nextSize === size) return;
     setSize(nextSize);
     setOffset({ x: 0, y: 0 });
+    setZoom(100);
     if (sourceImage) {
       generatePattern(sourceImage, nextSize, backgroundRemoved);
-      setNotice(`已切换到 ${nextSize}×${nextSize}`);
-      return;
+    } else {
+      setPixels(resizeGrid(sampleSource, nextSize));
     }
-    setPixels(resizeGrid(sampleSource, nextSize));
-    setNotice(`已切换到 ${nextSize}×${nextSize}`);
+    setNotice(`网格已切换为 ${nextSize}×${nextSize}`);
   };
 
   useEffect(() => {
@@ -224,6 +261,10 @@ function App() {
     generatePattern(sourceImage, size, backgroundRemoved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [brand, colorLimit]);
+
+  useEffect(() => {
+    if (selected >= colorLimit) setSelected(colorLimit - 1);
+  }, [colorLimit, selected]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -244,16 +285,16 @@ function App() {
         if (colorIndex !== null) {
           ctx.fillStyle = palette[colorIndex]?.hex ?? "#F4F1E8";
           ctx.fillRect(x, y, cellPx, cellPx);
-          if (showNumbers && cellPx >= 16) {
+          if (showNumbers && cellPx >= 14) {
             const [r, g, b] = hexToRgb(palette[colorIndex].hex);
             ctx.fillStyle = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#2f3438" : "#ffffff";
-            ctx.font = `700 ${Math.max(9, cellPx * 0.42)}px IBM Plex Mono, monospace`;
+            ctx.font = `700 ${Math.max(8, cellPx * 0.4)}px IBM Plex Mono, monospace`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText(String(colorIndex + 1), x + cellPx / 2, y + cellPx / 2 + 0.5);
           }
         }
-        ctx.strokeStyle = "rgba(31, 42, 55, 0.18)";
+        ctx.strokeStyle = "rgba(31, 42, 55, 0.2)";
         ctx.strokeRect(x + 0.5, y + 0.5, cellPx - 1, cellPx - 1);
       }
     }
@@ -275,20 +316,28 @@ function App() {
   const paintAt = (row: number, column: number) => {
     const nextColor = toolRef.current === "erase" ? null : selectedRef.current;
     setPixels((previous) => {
-      if (previous[row][column] === nextColor) return previous;
-      return previous.map((line, r) =>
-        line.map((value, c) => (r === row && c === column ? nextColor : value)),
-      );
+      if (previous[row]?.[column] === nextColor) return previous;
+      return previous.map((line, r) => line.map((value, c) => (r === row && c === column ? nextColor : value)));
     });
   };
 
-  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  const beginPan = (clientX: number, clientY: number) => {
+    dragRef.current = { mode: "pan", lastX: clientX, lastY: clientY };
+  };
+
+  const onStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    beginPan(event.clientX, event.clientY);
+  };
+
+  const onCanvasPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvas.setPointerCapture(event.pointerId);
-    const panMode = tool === "pan" || event.button === 1 || event.shiftKey;
-    if (panMode) {
-      dragRef.current = { mode: "pan", lastX: event.clientX, lastY: event.clientY };
+    const shouldPan = panActive || event.button === 1 || event.shiftKey;
+    if (shouldPan) {
+      beginPan(event.clientX, event.clientY);
       return;
     }
     const cell = pointToCell(event.clientX, event.clientY);
@@ -301,7 +350,7 @@ function App() {
     paintAt(cell.row, cell.column);
   };
 
-  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  const onPointerMove = (event: React.PointerEvent) => {
     const drag = dragRef.current;
     if (!drag) return;
     if (drag.mode === "pan") {
@@ -320,13 +369,21 @@ function App() {
     dragRef.current = null;
   };
 
+  const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setZoom((value) => {
+      const next = event.deltaY > 0 ? value - 10 : value + 10;
+      return Math.max(60, Math.min(300, next));
+    });
+  };
+
   const reset = () => {
     setSize(24);
     setPixels(resizeGrid(sampleSource, 24));
     setImageName("");
     setSourceImage(null);
     setBackgroundRemoved(false);
-    setZoom(140);
+    setZoom(100);
     setTool("paint");
     setOffset({ x: 0, y: 0 });
     setNotice("已恢复示例图案");
@@ -345,7 +402,7 @@ function App() {
       setSourceImage(image);
       setOffset({ x: 0, y: 0 });
       setTool("paint");
-      setNotice("图案已生成，可拖动填色或平移画布");
+      setNotice("图案已生成：底部选色，画布拖动填色，空白处可平移");
     };
     image.src = URL.createObjectURL(file);
   };
@@ -357,6 +414,11 @@ function App() {
     }
     generatePattern(sourceImage, size, !backgroundRemoved);
     setNotice(backgroundRemoved ? "已恢复原始背景" : "已移除相近背景颜色");
+  };
+
+  const chooseColor = (index: number) => {
+    setSelected(index);
+    if (tool === "erase" || tool === "pan") setTool("paint");
   };
 
   const drawPattern = (exportCell: number, numbers = false) => {
@@ -445,7 +507,7 @@ function App() {
           <span className="brand-mark">豆</span>
           <div>
             <strong>豆绘</strong>
-            <small>上传照片 → 调色 → 下载图纸</small>
+            <small>上传照片 → 底部选色 → 画布填色</small>
           </div>
         </div>
         <div className="topbar-actions">
@@ -537,26 +599,34 @@ function App() {
             <div>
               <p>{imageName || "示例图案"}</p>
               <small>
-                {size}×{size} · {total.toLocaleString()} 颗 · 约 {Math.round(size * 0.5)}×{Math.round(size * 0.5)} cm
+                {size}×{size} · 单格 {cellPx}px · {total.toLocaleString()} 颗
               </small>
             </div>
             <div className="zoom">
-              <button onClick={() => setZoom((value) => Math.max(80, value - 20))} aria-label="缩小">
+              <button onClick={() => setZoom((value) => Math.max(60, value - 10))} aria-label="缩小">
                 <Minus size={14} />
               </button>
               <span>{zoom}%</span>
-              <button onClick={() => setZoom((value) => Math.min(280, value + 20))} aria-label="放大">
+              <button onClick={() => setZoom((value) => Math.min(300, value + 10))} aria-label="放大">
                 <Plus size={14} />
               </button>
             </div>
           </div>
 
-          <div className="canvas-stage" ref={stageRef}>
+          <div
+            className={`canvas-stage ${panActive ? "panning" : ""}`}
+            ref={stageRef}
+            onWheel={onWheel}
+            onPointerDown={onStagePointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+          >
             <canvas
               ref={canvasRef}
-              className={`board ${tool === "pan" ? "pan-cursor" : "paint-cursor"}`}
-              style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-              onPointerDown={onPointerDown}
+              className={`board ${panActive ? "pan-cursor" : "paint-cursor"}`}
+              style={{ width: boardSize, height: boardSize, transform: `translate(${offset.x}px, ${offset.y}px)` }}
+              onPointerDown={onCanvasPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerUp}
@@ -564,7 +634,7 @@ function App() {
             />
           </div>
           <p className="hint">
-            底部点选颜色后可用画笔拖动填色；填充可整片上色；按住 Shift 或切换「平移」可拖动画布。
+            切换网格会立刻重绘并铺满画布；滚轮缩放；空白处拖动或按住空格/「平移」可移动画布；底部色盘选色后拖动填色。
           </p>
         </section>
 
@@ -595,10 +665,7 @@ function App() {
               <button
                 key={palette[index].id}
                 className={selected === index ? "usage selected" : "usage"}
-                onClick={() => {
-                  setSelected(index);
-                  setTool("paint");
-                }}
+                onClick={() => chooseColor(index)}
               >
                 <i style={{ background: palette[index].hex }} />
                 <span>
@@ -614,17 +681,20 @@ function App() {
       <section className="color-bar">
         <div className="color-bar-label">
           <strong>整体色盘</strong>
-          <small>点击选择后在画布自由填色</small>
+          <small>点选颜色后，用画笔拖动或填充工具上色</small>
+          <div className="selected-pill">
+            <i style={{ background: activePalette[selected]?.hex }} />
+            <span>
+              {selected + 1}. {activePalette[selected]?.name}
+            </span>
+          </div>
         </div>
         <div className="color-bar-swatches">
           {activePalette.map((color, index) => (
             <button
               key={color.id}
               className={selected === index && tool !== "erase" ? "bar-swatch selected" : "bar-swatch"}
-              onClick={() => {
-                setSelected(index);
-                setTool(tool === "fill" ? "fill" : "paint");
-              }}
+              onClick={() => chooseColor(index)}
               title={`${color.name} (${color.id})`}
             >
               <i style={{ background: color.hex }} />
