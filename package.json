@@ -1,0 +1,33 @@
+{
+  "name": "perler-patterns",
+  "version": "1.0.0",
+  "description": "A browser-based perler bead pattern generator",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wwccccww/perler-patterns.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/wwccccww/perler-patterns/issues"
+  },
+  "homepage": "https://github.com/wwccccww/perler-patterns#readme",
+  "dependencies": {
+    "jspdf": "^4.2.1",
+    "lucide-react": "^1.31.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.2.1"
+  }
+}
