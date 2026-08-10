@@ -5,7 +5,10 @@ import {
   Download,
   Eraser,
   FileDown,
+  Hand,
   Minus,
+  PaintBucket,
+  Pencil,
   Plus,
   RotateCcw,
   Tags,
@@ -17,6 +20,7 @@ import "./styles.css";
 type Bead = { name: string; hex: string; id: string };
 type Brand = "通用" | "Hama" | "Perler";
 type Cell = number | null;
+type Tool = "paint" | "erase" | "fill" | "pan";
 
 const palettes: Record<Brand, Bead[]> = {
   通用: [
@@ -45,7 +49,7 @@ const palettes: Record<Brand, Bead[]> = {
   ],
 };
 
-const samplePixels = [
+const sampleSource = [
   "000000000000000000000000",
   "000000000000000000000000",
   "000000066660000000000000",
@@ -76,6 +80,11 @@ function distance(a: number[], b: number[]) {
   return Math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
 }
 
+function hexToRgb(hex: string) {
+  const value = hex.slice(1);
+  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+}
+
 function nearestPalette(r: number, g: number, b: number, colors: Bead[]) {
   return colors.reduce((best, color) => {
     const value = hexToRgb(color.hex);
@@ -84,29 +93,61 @@ function nearestPalette(r: number, g: number, b: number, colors: Bead[]) {
   }, colors[0]);
 }
 
-function hexToRgb(hex: string) {
-  const value = hex.slice(1);
-  return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)];
+function resizeGrid(source: Cell[][], nextSize: number): Cell[][] {
+  const sourceSize = source.length;
+  return Array.from({ length: nextSize }, (_, row) =>
+    Array.from({ length: nextSize }, (_, column) => {
+      const mappedRow = Math.min(sourceSize - 1, Math.floor((row / nextSize) * sourceSize));
+      const mappedColumn = Math.min(sourceSize - 1, Math.floor((column / nextSize) * sourceSize));
+      return source[mappedRow][mappedColumn];
+    }),
+  );
+}
+
+function floodFill(grid: Cell[][], row: number, column: number, next: Cell) {
+  const height = grid.length;
+  const width = grid[0].length;
+  const target = grid[row][column];
+  if (target === next) return grid;
+  const clone = grid.map((line) => [...line]);
+  const stack: Array<[number, number]> = [[row, column]];
+  while (stack.length) {
+    const [y, x] = stack.pop()!;
+    if (y < 0 || x < 0 || y >= height || x >= width) continue;
+    if (clone[y][x] !== target) continue;
+    clone[y][x] = next;
+    stack.push([y - 1, x], [y + 1, x], [y, x - 1], [y, x + 1]);
+  }
+  return clone;
 }
 
 function App() {
   const [size, setSize] = useState(24);
   const [colorLimit, setColorLimit] = useState(12);
   const [selected, setSelected] = useState(0);
-  const [pixels, setPixels] = useState<Cell[][]>(samplePixels);
+  const [pixels, setPixels] = useState<Cell[][]>(() => resizeGrid(sampleSource, 24));
   const [imageName, setImageName] = useState("");
   const [notice, setNotice] = useState("");
   const [brand, setBrand] = useState<Brand>("通用");
   const [showNumbers, setShowNumbers] = useState(false);
   const [sourceImage, setSourceImage] = useState<HTMLImageElement | null>(null);
   const [backgroundRemoved, setBackgroundRemoved] = useState(false);
-  const [zoom, setZoom] = useState(100);
-  const [eraser, setEraser] = useState(false);
-  const [dragging, setDragging] = useState(false);
+  const [zoom, setZoom] = useState(140);
+  const [tool, setTool] = useState<Tool>("paint");
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const fileRef = useRef<HTMLInputElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragRef = useRef<{ mode: "paint" | "pan"; lastX: number; lastY: number } | null>(null);
+  const pixelsRef = useRef(pixels);
+  const selectedRef = useRef(selected);
+  const toolRef = useRef(tool);
 
   const palette = palettes[brand];
   const activePalette = palette.slice(0, colorLimit);
+  const cellPx = Math.max(14, Math.round((12 * zoom) / 100));
+  const boardSize = size * cellPx;
+
   const counts = useMemo(() => {
     const result = new Map<number, number>();
     pixels.flat().forEach((index) => {
@@ -115,7 +156,16 @@ function App() {
     return [...result.entries()].sort((a, b) => b[1] - a[1]);
   }, [pixels]);
   const total = pixels.flat().filter((p) => p !== null).length;
-  const currentColor = eraser ? null : selected;
+
+  useEffect(() => {
+    pixelsRef.current = pixels;
+  }, [pixels]);
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
+  useEffect(() => {
+    toolRef.current = tool;
+  }, [tool]);
 
   useEffect(() => {
     if (!notice) return;
@@ -123,50 +173,15 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  useEffect(() => {
-    if (!sourceImage) return;
-    generatePattern(sourceImage, backgroundRemoved);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brand, size, colorLimit]);
-
-  useEffect(() => {
-    const stop = () => setDragging(false);
-    window.addEventListener("mouseup", stop);
-    window.addEventListener("touchend", stop);
-    return () => {
-      window.removeEventListener("mouseup", stop);
-      window.removeEventListener("touchend", stop);
-    };
-  }, []);
-
-  const paintCell = (row: number, column: number) => {
-    setPixels((previous) =>
-      previous.map((line, r) =>
-        line.map((value, c) => (r === row && c === column ? currentColor : value)),
-      ),
-    );
-  };
-
-  const reset = () => {
-    setPixels(samplePixels);
-    setImageName("");
-    setSourceImage(null);
-    setBackgroundRemoved(false);
-    setSize(24);
-    setZoom(100);
-    setEraser(false);
-    setNotice("已恢复示例图案");
-  };
-
-  const generatePattern = (image: HTMLImageElement, removeBackground = false) => {
+  const generatePattern = (image: HTMLImageElement, nextSize: number, removeBackground = false) => {
     const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
+    canvas.width = nextSize;
+    canvas.height = nextSize;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
-    ctx.drawImage(image, 0, 0, size, size);
-    const raw = ctx.getImageData(0, 0, size, size).data;
-    const corners = [0, (size - 1) * 4, (size - 1) * size * 4, size * size * 4 - 4].map((at) => [
+    ctx.drawImage(image, 0, 0, nextSize, nextSize);
+    const raw = ctx.getImageData(0, 0, nextSize, nextSize).data;
+    const corners = [0, (nextSize - 1) * 4, (nextSize - 1) * nextSize * 4, nextSize * nextSize * 4 - 4].map((at) => [
       raw[at],
       raw[at + 1],
       raw[at + 2],
@@ -175,9 +190,9 @@ function App() {
       Math.round(corners.reduce((sum, color) => sum + color[channel], 0) / corners.length),
     );
     const limited = palette.slice(0, colorLimit);
-    const generated = Array.from({ length: size }, (_, row) =>
-      Array.from({ length: size }, (_, column) => {
-        const at = (row * size + column) * 4;
+    const generated = Array.from({ length: nextSize }, (_, row) =>
+      Array.from({ length: nextSize }, (_, column) => {
+        const at = (row * nextSize + column) * 4;
         if (
           raw[at + 3] < 80 ||
           (removeBackground && distance([raw[at], raw[at + 1], raw[at + 2]], background) < 85)
@@ -192,6 +207,131 @@ function App() {
     setBackgroundRemoved(removeBackground);
   };
 
+  const applySize = (nextSize: number) => {
+    setSize(nextSize);
+    setOffset({ x: 0, y: 0 });
+    if (sourceImage) {
+      generatePattern(sourceImage, nextSize, backgroundRemoved);
+      setNotice(`已切换到 ${nextSize}×${nextSize}`);
+      return;
+    }
+    setPixels(resizeGrid(sampleSource, nextSize));
+    setNotice(`已切换到 ${nextSize}×${nextSize}`);
+  };
+
+  useEffect(() => {
+    if (!sourceImage) return;
+    generatePattern(sourceImage, size, backgroundRemoved);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brand, colorLimit]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = boardSize;
+    canvas.height = boardSize;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, boardSize, boardSize);
+    ctx.fillStyle = "#f7fafc";
+    ctx.fillRect(0, 0, boardSize, boardSize);
+
+    for (let row = 0; row < pixels.length; row += 1) {
+      for (let column = 0; column < pixels[row].length; column += 1) {
+        const colorIndex = pixels[row][column];
+        const x = column * cellPx;
+        const y = row * cellPx;
+        if (colorIndex !== null) {
+          ctx.fillStyle = palette[colorIndex]?.hex ?? "#F4F1E8";
+          ctx.fillRect(x, y, cellPx, cellPx);
+          if (showNumbers && cellPx >= 16) {
+            const [r, g, b] = hexToRgb(palette[colorIndex].hex);
+            ctx.fillStyle = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#2f3438" : "#ffffff";
+            ctx.font = `700 ${Math.max(9, cellPx * 0.42)}px IBM Plex Mono, monospace`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(String(colorIndex + 1), x + cellPx / 2, y + cellPx / 2 + 0.5);
+          }
+        }
+        ctx.strokeStyle = "rgba(31, 42, 55, 0.18)";
+        ctx.strokeRect(x + 0.5, y + 0.5, cellPx - 1, cellPx - 1);
+      }
+    }
+  }, [pixels, palette, cellPx, boardSize, showNumbers]);
+
+  const pointToCell = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
+    const column = Math.floor((x / rect.width) * size);
+    const row = Math.floor((y / rect.height) * size);
+    if (row < 0 || column < 0 || row >= size || column >= size) return null;
+    return { row, column };
+  };
+
+  const paintAt = (row: number, column: number) => {
+    const nextColor = toolRef.current === "erase" ? null : selectedRef.current;
+    setPixels((previous) => {
+      if (previous[row][column] === nextColor) return previous;
+      return previous.map((line, r) =>
+        line.map((value, c) => (r === row && c === column ? nextColor : value)),
+      );
+    });
+  };
+
+  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture(event.pointerId);
+    const panMode = tool === "pan" || event.button === 1 || event.shiftKey;
+    if (panMode) {
+      dragRef.current = { mode: "pan", lastX: event.clientX, lastY: event.clientY };
+      return;
+    }
+    const cell = pointToCell(event.clientX, event.clientY);
+    if (!cell) return;
+    if (tool === "fill") {
+      setPixels((previous) => floodFill(previous, cell.row, cell.column, selected));
+      return;
+    }
+    dragRef.current = { mode: "paint", lastX: event.clientX, lastY: event.clientY };
+    paintAt(cell.row, cell.column);
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.mode === "pan") {
+      const dx = event.clientX - drag.lastX;
+      const dy = event.clientY - drag.lastY;
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+      setOffset((previous) => ({ x: previous.x + dx, y: previous.y + dy }));
+      return;
+    }
+    const cell = pointToCell(event.clientX, event.clientY);
+    if (cell) paintAt(cell.row, cell.column);
+  };
+
+  const onPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  const reset = () => {
+    setSize(24);
+    setPixels(resizeGrid(sampleSource, 24));
+    setImageName("");
+    setSourceImage(null);
+    setBackgroundRemoved(false);
+    setZoom(140);
+    setTool("paint");
+    setOffset({ x: 0, y: 0 });
+    setNotice("已恢复示例图案");
+  };
+
   const handleUpload = (file?: File) => {
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
@@ -200,10 +340,12 @@ function App() {
     }
     const image = new Image();
     image.onload = () => {
-      generatePattern(image, false);
+      generatePattern(image, size, false);
       setImageName(file.name);
       setSourceImage(image);
-      setNotice("图案已生成，可直接拖动填色");
+      setOffset({ x: 0, y: 0 });
+      setTool("paint");
+      setNotice("图案已生成，可拖动填色或平移画布");
     };
     image.src = URL.createObjectURL(file);
   };
@@ -213,30 +355,30 @@ function App() {
       setNotice("请先上传一张照片");
       return;
     }
-    generatePattern(sourceImage, !backgroundRemoved);
+    generatePattern(sourceImage, size, !backgroundRemoved);
     setNotice(backgroundRemoved ? "已恢复原始背景" : "已移除相近背景颜色");
   };
 
-  const drawPattern = (cellSize: number, numbers = false) => {
+  const drawPattern = (exportCell: number, numbers = false) => {
     const canvas = document.createElement("canvas");
-    canvas.width = pixels[0].length * cellSize;
-    canvas.height = pixels.length * cellSize;
+    canvas.width = pixels[0].length * exportCell;
+    canvas.height = pixels.length * exportCell;
     const ctx = canvas.getContext("2d");
     if (!ctx) return canvas;
     pixels.forEach((row, y) =>
       row.forEach((colorIndex, x) => {
         if (colorIndex === null) return;
         ctx.fillStyle = palette[colorIndex]?.hex ?? "#F4F1E8";
-        ctx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+        ctx.fillRect(x * exportCell, y * exportCell, exportCell, exportCell);
         ctx.strokeStyle = "rgba(255,255,255,.45)";
-        ctx.strokeRect(x * cellSize, y * cellSize, cellSize, cellSize);
-        if (numbers && cellSize >= 18) {
+        ctx.strokeRect(x * exportCell, y * exportCell, exportCell, exportCell);
+        if (numbers && exportCell >= 18) {
           const [r, g, b] = hexToRgb(palette[colorIndex].hex);
           ctx.fillStyle = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#393532" : "#ffffff";
-          ctx.font = `600 ${Math.max(8, cellSize * 0.38)}px Arial`;
+          ctx.font = `600 ${Math.max(8, exportCell * 0.38)}px Arial`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText(String(colorIndex + 1), x * cellSize + cellSize / 2, y * cellSize + cellSize / 2);
+          ctx.fillText(String(colorIndex + 1), x * exportCell + exportCell / 2, y * exportCell + exportCell / 2);
         }
       }),
     );
@@ -306,7 +448,6 @@ function App() {
             <small>上传照片 → 调色 → 下载图纸</small>
           </div>
         </div>
-
         <div className="topbar-actions">
           <button className="ghost" onClick={reset}>
             <RotateCcw size={15} /> 重置
@@ -334,12 +475,8 @@ function App() {
         <div className="tool-group">
           <span>网格</span>
           {[16, 24, 32, 48].map((value) => (
-            <button
-              key={value}
-              className={size === value ? "chip active" : "chip"}
-              onClick={() => setSize(value)}
-            >
-              {value}
+            <button key={value} className={size === value ? "chip active" : "chip"} onClick={() => applySize(value)}>
+              {value}×{value}
             </button>
           ))}
         </div>
@@ -353,7 +490,7 @@ function App() {
               onClick={() => {
                 setBrand(item);
                 setSelected(0);
-                if (!sourceImage) setNotice(`已切换到 ${item} 色卡`);
+                setNotice(`已切换到 ${item} 色卡`);
               }}
             >
               {item}
@@ -373,21 +510,23 @@ function App() {
         </label>
 
         <div className="tool-group">
-          <button
-            className={backgroundRemoved ? "chip active" : "chip"}
-            onClick={removeBackground}
-            title="适合主体与背景色差明显的照片"
-          >
+          <button className={tool === "paint" ? "chip active" : "chip"} onClick={() => setTool("paint")}>
+            <Pencil size={14} /> 画笔
+          </button>
+          <button className={tool === "fill" ? "chip active" : "chip"} onClick={() => setTool("fill")}>
+            <PaintBucket size={14} /> 填充
+          </button>
+          <button className={tool === "erase" ? "chip active" : "chip"} onClick={() => setTool("erase")}>
+            <Eraser size={14} /> 橡皮
+          </button>
+          <button className={tool === "pan" ? "chip active" : "chip"} onClick={() => setTool("pan")}>
+            <Hand size={14} /> 平移
+          </button>
+          <button className={backgroundRemoved ? "chip active" : "chip"} onClick={removeBackground}>
             <WandSparkles size={14} /> {backgroundRemoved ? "恢复背景" : "去背景"}
           </button>
           <button className={showNumbers ? "chip active" : "chip"} onClick={() => setShowNumbers(!showNumbers)}>
             <Tags size={14} /> {showNumbers ? "隐藏编号" : "显示编号"}
-          </button>
-          <button
-            className={eraser ? "chip active" : "chip"}
-            onClick={() => setEraser(!eraser)}
-          >
-            <Eraser size={14} /> 橡皮
           </button>
         </div>
       </section>
@@ -398,104 +537,49 @@ function App() {
             <div>
               <p>{imageName || "示例图案"}</p>
               <small>
-                {pixels.length}×{pixels[0].length} · {total.toLocaleString()} 颗 · 约{" "}
-                {Math.round(pixels[0].length * 0.5)}×{Math.round(pixels.length * 0.5)} cm
+                {size}×{size} · {total.toLocaleString()} 颗 · 约 {Math.round(size * 0.5)}×{Math.round(size * 0.5)} cm
               </small>
             </div>
             <div className="zoom">
-              <button onClick={() => setZoom((value) => Math.max(60, value - 10))} aria-label="缩小">
+              <button onClick={() => setZoom((value) => Math.max(80, value - 20))} aria-label="缩小">
                 <Minus size={14} />
               </button>
               <span>{zoom}%</span>
-              <button onClick={() => setZoom((value) => Math.min(180, value + 10))} aria-label="放大">
+              <button onClick={() => setZoom((value) => Math.min(280, value + 20))} aria-label="放大">
                 <Plus size={14} />
               </button>
             </div>
           </div>
 
-          <div className="canvas-stage">
-            <div
-              className="grid-canvas"
-              style={{
-                gridTemplateColumns: `repeat(${pixels[0].length}, 1fr)`,
-                width: `min(72vh, ${4.2 * zoom}px)`,
-              }}
-              onMouseLeave={() => setDragging(false)}
-            >
-              {pixels.map((row, r) =>
-                row.map((color, c) => (
-                  <button
-                    key={`${r}-${c}`}
-                    aria-label={`第 ${r + 1} 行，第 ${c + 1} 列`}
-                    className={color === selected && !eraser ? "pixel chosen" : "pixel"}
-                    style={{ background: color === null ? "transparent" : palette[color]?.hex }}
-                    onMouseDown={() => {
-                      setDragging(true);
-                      paintCell(r, c);
-                    }}
-                    onMouseEnter={() => {
-                      if (dragging) paintCell(r, c);
-                    }}
-                    onTouchStart={(event) => {
-                      event.preventDefault();
-                      setDragging(true);
-                      paintCell(r, c);
-                    }}
-                    onTouchMove={(event) => {
-                      const touch = event.touches[0];
-                      const target = document.elementFromPoint(touch.clientX, touch.clientY) as HTMLElement | null;
-                      const cell = target?.closest("[data-cell]") as HTMLElement | null;
-                      if (!cell) return;
-                      paintCell(Number(cell.dataset.row), Number(cell.dataset.col));
-                    }}
-                    data-cell
-                    data-row={r}
-                    data-col={c}
-                  >
-                    {showNumbers && color !== null ? color + 1 : null}
-                  </button>
-                )),
-              )}
-            </div>
+          <div className="canvas-stage" ref={stageRef}>
+            <canvas
+              ref={canvasRef}
+              className={`board ${tool === "pan" ? "pan-cursor" : "paint-cursor"}`}
+              style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onContextMenu={(event) => event.preventDefault()}
+            />
           </div>
-          <p className="hint">按住并拖动即可连续填色；选中颜色后点格子修改，橡皮可清空单格。</p>
+          <p className="hint">
+            底部点选颜色后可用画笔拖动填色；填充可整片上色；按住 Shift 或切换「平移」可拖动画布。
+          </p>
         </section>
 
-        <aside className="palette-panel">
+        <aside className="side-panel">
           <div className="palette-head">
             <div>
-              <strong>当前色盘</strong>
+              <strong>当前颜色</strong>
               <small>
-                {brand} · {eraser ? "橡皮模式" : activePalette[selected]?.name}
+                {brand} · {tool === "erase" ? "橡皮" : activePalette[selected]?.name}
               </small>
             </div>
-            {!eraser && (
+            {tool !== "erase" && (
               <div className="current-swatch" style={{ background: activePalette[selected]?.hex }} />
             )}
           </div>
-
-          <div className="swatches">
-            {activePalette.map((color, index) => (
-              <button
-                key={color.id}
-                className={selected === index && !eraser ? "swatch selected" : "swatch"}
-                onClick={() => {
-                  setSelected(index);
-                  setEraser(false);
-                }}
-              >
-                <i style={{ background: color.hex }} />
-                <span>
-                  <b>
-                    {index + 1}. {color.name}
-                  </b>
-                  <small>{color.id}</small>
-                </span>
-                <em>{counts.find(([i]) => i === index)?.[1] ?? 0}</em>
-              </button>
-            ))}
-          </div>
-
           <div className="summary">
             <div>
               <span>预计用量</span>
@@ -506,8 +590,50 @@ function App() {
               <b>{counts.length}</b>
             </div>
           </div>
+          <div className="usage-list">
+            {counts.map(([index, amount]) => (
+              <button
+                key={palette[index].id}
+                className={selected === index ? "usage selected" : "usage"}
+                onClick={() => {
+                  setSelected(index);
+                  setTool("paint");
+                }}
+              >
+                <i style={{ background: palette[index].hex }} />
+                <span>
+                  {index + 1}. {palette[index].name}
+                </span>
+                <em>{amount}</em>
+              </button>
+            ))}
+          </div>
         </aside>
       </main>
+
+      <section className="color-bar">
+        <div className="color-bar-label">
+          <strong>整体色盘</strong>
+          <small>点击选择后在画布自由填色</small>
+        </div>
+        <div className="color-bar-swatches">
+          {activePalette.map((color, index) => (
+            <button
+              key={color.id}
+              className={selected === index && tool !== "erase" ? "bar-swatch selected" : "bar-swatch"}
+              onClick={() => {
+                setSelected(index);
+                setTool(tool === "fill" ? "fill" : "paint");
+              }}
+              title={`${color.name} (${color.id})`}
+            >
+              <i style={{ background: color.hex }} />
+              <span>{index + 1}</span>
+              <small>{color.name}</small>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {notice && <div className="toast">{notice}</div>}
     </div>
